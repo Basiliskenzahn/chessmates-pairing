@@ -1,28 +1,53 @@
 # chessmates-pairing
 
 Tiny external service that wraps the FIDE-endorsed Swiss pairing engine
-([JaVaFo](https://rrweb.org/javafo)) behind an HTTP API. Chessmates POSTs
-a TRF describing the tournament so far; the service runs JaVaFo and
-returns the next round's pairings as JSON.
+[bbpPairings](https://github.com/BieremaBoyzProgramming/bbpPairings)
+behind an HTTP API. Chessmates POSTs a TRF describing the tournament so
+far; the service runs bbpPairings and returns the next round's pairings
+as JSON.
 
 Lives outside the Chessmates repo because:
 
-- It needs a Java runtime (Netlify Functions don't have one).
-- It needs a longer execution budget than Netlify allows (10 s cap).
-- Keeping it separate means we can swap the engine (e.g. to bbpPairings)
+- It runs a native binary that's easier to ship in its own Docker image.
+- It needs a longer execution budget than Netlify Functions allow (10 s cap).
+- Keeping it separate means we can swap the engine (e.g. back to JaVaFo)
   without touching Chessmates' deploy.
+
+### Why bbpPairings over JaVaFo?
+
+Both are FIDE-endorsed engines. We picked bbpPairings because:
+
+- **Native C++ binary** — no JVM startup, smaller container image.
+- **Apache 2.0 license** — no licensing email needed before redistributing.
+- **Author of JaVaFo agrees**: from <https://rrweb.org/javafo/>: *"after
+  bbpPairings was released in August 2016, JaVaFo cannot be considered any
+  more the best product on the market."*
+
+The output format is identical (TRF starting-rank numbers, byes as
+`0000`), so the rest of the code is engine-agnostic — `lib/trf.js` would
+work just as well against JaVaFo if we ever needed to switch back.
+
+---
 
 ## API
 
 All routes return JSON. Errors look like `{ ok: false, error: 'code', detail?: '...' }`.
 
 ### `GET /health`
-Public. Returns service status and whether the JaVaFo jar is present + invokable.
+Public. Returns service status and whether the bbpPairings binary is
+present + invokable.
 ```
 {
   "ok": true,
   "service": "chessmates-pairing",
-  "javafo": { "available": true, "version": "2.2", "jarPath": "/app/vendor/javafo.jar", "error": null },
+  "engine": {
+    "name": "bbpPairings",
+    "available": true,
+    "version": "5.0.1",
+    "binPath": "/app/vendor/bbpPairings",
+    "system": "dutch",
+    "error": null
+  },
   "uptimeSec": 42
 }
 ```
@@ -50,9 +75,9 @@ Response:
 }
 ```
 
-`white` / `black` are TRF starting-rank numbers (pairing numbers — what
-JaVaFo calls "Starting Rank"). The Chessmates side maps them back to
-user_id / walkin_id via the same numbers it wrote into the TRF.
+`white` / `black` are TRF starting-rank numbers (pairing numbers).
+Chessmates maps them back to user_id / walkin_id via the same numbers it
+wrote into the TRF.
 
 ### `POST /check`  *(not yet implemented — Phase 2.5)*
 Will accept a TRF + a proposed pairing and report rule violations. This is
@@ -62,27 +87,38 @@ the SPP **C.04.A** "Free Pairings Checker" requirement.
 
 ## Running locally
 
-You need Node 20+ and a JRE 17+ on `PATH` (`java -version`).
+You need Node 20+. The bbpPairings binary is platform-specific:
 
+### Windows
+The Dockerfile builds a Linux binary, so for local Windows dev you need a
+separate binary. Two options:
+- Run the service in WSL / Docker locally (matches production).
+- Build bbpPairings from source under WSL or download a Windows release
+  from <https://github.com/BieremaBoyzProgramming/bbpPairings/releases>
+  and drop it at `vendor/bbpPairings.exe`. Set `BBP_BINARY=./vendor/bbpPairings.exe`
+  in `.env`.
+
+### macOS / Linux
 ```
 # One time
 git clone <this repo>
 cd chessmates-pairing
 cp .env.example .env           # edit PAIRING_API_KEY to anything for local dev
 
-# Get the JaVaFo jar
-#   → see "Getting JaVaFo" below
-mv ~/Downloads/javafo*.jar vendor/javafo.jar
+# Build the binary
+git clone https://github.com/BieremaBoyzProgramming/bbpPairings.git /tmp/bbp
+(cd /tmp/bbp && make engine)
+cp /tmp/bbp/bbpPairings vendor/
 
 npm install
-npm test                       # unit tests (no JaVaFo invocation needed)
+npm test                       # unit tests (no engine invocation needed)
 npm start
 ```
 
-Then in another terminal:
+Then:
 ```
 curl http://localhost:3000/health
-# Expect: { "ok": true, "javafo": { "available": true, ... }, ... }
+# Expect: { "ok": true, "engine": { "available": true, "version": "...", ... }, ... }
 ```
 
 A pairing request:
@@ -95,80 +131,61 @@ curl -X POST http://localhost:3000/pair \
 
 ---
 
-## Getting JaVaFo
-
-The jar is **not** checked into this repo (per Ricca's licensing notes — we
-redistribute via official channels only). Steps:
-
-1. Visit <https://rrweb.org/javafo/age/index.html>.
-2. Download the latest `JaVaFo*.jar`.
-3. Either:
-   - **Local dev:** drop it at `vendor/javafo.jar`.
-   - **Render deploy:** see below (we commit the jar to a branch the
-     Dockerfile copies from, OR fetch it at build time via a build hook).
-
-The jar is gitignored by default. If you want to commit it on a dedicated
-branch for the Render build, `git add -f vendor/javafo.jar` on that branch.
-
-> **TODO before submitting for FIDE endorsement:** email Ricca
-> (roberto.ricca on the FIDE site) to confirm we can embed and redistribute
-> JaVaFo. Tornelo did the same. Until that's confirmed, this stays a
-> dev-only setup.
-
----
-
 ## Deploying to Render
 
-This service is built around Render's Docker workflow.
+This service is built around Render's Docker workflow. The Dockerfile is
+two-stage:
+1. Compile bbpPairings from a pinned release tag (default `v5.0.1`).
+2. Copy the compiled binary into a minimal `node:20-slim` runtime.
+
+### Steps
 
 1. **Create a new GitHub repo** (`chessmates-pairing`) and push this
    directory to it:
    ```
    cd c:/Users/David/chessmates-pairing
-   git init
-   git add .
-   git commit -m "Initial scaffold"
-   git branch -M main
    git remote add origin git@github.com:<your-user>/chessmates-pairing.git
    git push -u origin main
    ```
 
 2. **In Render → New → Web Service**, point at the repo. Render auto-
-   detects the Dockerfile.
+   detects the Dockerfile and builds it (~30 s — `make engine` is fast).
 
 3. **Settings → Environment:**
    - `PAIRING_API_KEY` — generate with
      `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
      Save the same value to add to Netlify in step 5.
-   - `JAVAFO_JAR` — leave default (`./vendor/javafo.jar`) unless you put
-     the jar somewhere else.
+   - `BBP_SYSTEM` — optional, defaults to `dutch`. Set to `burstein` only
+     if you actually need that system.
 
-4. **Health check path:** `/health`.  **Instance type:** Starter ($7/mo
-   always-on) is fine. Free tier works but cold-starts the JVM on every
-   wake; tournaments will see ~10s delay on the first pair of the day.
+4. **Health check path:** `/health`. **Instance type:** Starter ($7/mo
+   always-on). Free tier works but cold-starts the Node process; native
+   bbpPairings has no startup penalty itself, but Express does.
 
 5. **Plug it into Chessmates** (separate PR, next session):
    - Add Netlify env vars `PAIRING_SERVICE_URL` (e.g.
      `https://chessmates-pairing.onrender.com`) and `PAIRING_API_KEY`.
-   - Add a Netlify Function `pair-via-javafo.js` that proxies POSTs to
+   - Add a Netlify Function `pair-via-bbp.js` that proxies POSTs to
      the service (so the secret never reaches the browser).
-   - Add a `_pairViaJavaFo()` function in `js/events.js` behind a
-     feature flag.
+   - Add a `_pairViaBbp()` function in `js/events.js` behind a feature
+     flag.
+
+### Upgrading bbpPairings
+
+Bump `ARG BBP_REF=` in the Dockerfile to the new git tag, commit, push —
+Render auto-deploys.
 
 ---
 
 ## Architecture notes
 
-- **One subprocess per request.** Spawning Java on each call adds ~200 ms
-  of JVM startup. For a tournament with 8 rounds that's <2 s of overhead
-  total — fine for our use case. If we ever need to bring this down, the
-  next step is a persistent Java daemon over stdin/stdout instead of
-  short-lived processes.
-- **Temp dir per request.** `lib/javafo.js` mkdtemps under `os.tmpdir()`
-  so concurrent requests can't stomp each other's input/output files.
+- **One subprocess per request.** Spawning a native binary is ~5 ms — well
+  under any noticeable latency.
+- **Temp dir per request.** `lib/bbp.js` mkdtemps under `os.tmpdir()` so
+  concurrent requests can't stomp each other's input/output files.
 - **No persistent state.** The service is stateless and horizontally
   scalable. State lives in Chessmates' Supabase.
-- **Time budget.** `JAVAFO_TIMEOUT_MS` env var (default 30 s) bounds each
-  call. JaVaFo on a healthy 100-player tournament returns in <1 s; the
-  cap exists to catch pathological TRFs that send the engine into a slow
-  search.
+- **Time budget.** `BBP_TIMEOUT_MS` env var (default 30 s) bounds each
+  call. bbpPairings on a healthy 100-player tournament returns in <200
+  ms; the cap exists to catch pathological TRFs that send the engine
+  into a slow search.

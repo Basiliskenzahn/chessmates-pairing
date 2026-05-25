@@ -16,9 +16,9 @@
 require('node:fs'); // eager-load to surface install-time issues clearly
 const express = require('express');
 
-const { requireBearer }                    = require('./lib/auth');
-const { pairNextRound, probeVersion, JAR_PATH } = require('./lib/javafo');
-const { parsePairingOutput, quickValidateTrf } = require('./lib/trf');
+const { requireBearer }                          = require('./lib/auth');
+const { pairNextRound, probeVersion, BIN_PATH, SYSTEM_FLAG } = require('./lib/bbp');
+const { parsePairingOutput, quickValidateTrf }   = require('./lib/trf');
 
 const app = express();
 // 5 MB is plenty — a 1000-player tournament TRF after 11 rounds is ~200 KB.
@@ -42,10 +42,12 @@ app.get('/health', async (req, res) => {
   res.json({
     ok: ver.ok,
     service: 'chessmates-pairing',
-    javafo: {
+    engine: {
+      name:      'bbpPairings',
       available: ver.ok,
       version:   ver.version || null,
-      jarPath:   JAR_PATH,
+      binPath:   BIN_PATH,
+      system:    SYSTEM_FLAG,
       error:     ver.error || null,
     },
     uptimeSec: Math.round(process.uptime()),
@@ -76,8 +78,8 @@ app.post('/pair', requireBearer, async (req, res) => {
     });
   } catch (e) {
     const detail = (e.stderr || e.stdout || e.message || '').slice(0, 2000);
-    const status = e.message === 'javafo_timeout'  ? 504
-                 : e.message === 'jar_not_found'   ? 503
+    const status = e.message === 'bbp_timeout'        ? 504
+                 : e.message === 'binary_not_found'   ? 503
                  : 500;
     res.status(status).json({ ok: false, error: e.message || 'pair_failed', detail });
   }
@@ -99,5 +101,5 @@ app.use((req, res) => {
 const port = parseInt(process.env.PORT, 10) || 3000;
 app.listen(port, () => {
   // eslint-disable-next-line no-console
-  console.log('[chessmates-pairing] listening on :' + port + '  (jar: ' + JAR_PATH + ')');
+  console.log('[chessmates-pairing] listening on :' + port + '  (engine: bbpPairings ' + SYSTEM_FLAG + ', bin: ' + BIN_PATH + ')');
 });

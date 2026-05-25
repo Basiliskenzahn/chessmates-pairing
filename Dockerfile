@@ -1,17 +1,39 @@
-# Render auto-detects this Dockerfile and builds from it. We need both a
-# Node runtime (Express) and a JRE (JaVaFo). The base is node:20-slim
-# (Debian Bookworm) because it's small and adding OpenJDK on top stays
-# under ~200 MB. The alternative — eclipse-temurin:17-jre-jammy as base —
-# would force us to install Node manually, which is more friction.
+# Render auto-detects this Dockerfile and builds from it. Two-stage build:
+#   stage 1 — compile bbpPairings from source (small C++ codebase, builds
+#             in ~10 s; we pin to a release tag for reproducibility).
+#   stage 2 — node:20-slim with the compiled binary copied in. No Java,
+#             no compiler toolchain bloat in the final image.
+#
+# We compile from source rather than downloading a prebuilt release because
+# the upstream releases page (github.com/BieremaBoyzProgramming/bbpPairings)
+# doesn't always ship a Linux binary, and pinning a git tag is more
+# reproducible than chasing release-asset URLs that occasionally rotate.
 
-FROM node:20-slim
+# ────────────────────────────────────────────────────────────────
+# Stage 1 — Build bbpPairings (Apache-2.0, native C++ binary)
+# ────────────────────────────────────────────────────────────────
+FROM debian:bookworm-slim AS bbp-build
 
-# Install a headless JRE. default-jre-headless on Bookworm pulls in
-# OpenJDK 17 which is what JaVaFo's documentation recommends. Clean apt
-# caches in the same RUN so the layer stays small.
+ARG BBP_REF=v5.0.1
+# ^ Pin a release. Bump this to upgrade.
+
 RUN apt-get update \
- && apt-get install -y --no-install-recommends default-jre-headless ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates git build-essential \
  && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git clone --depth 1 --branch "${BBP_REF}" https://github.com/BieremaBoyzProgramming/bbpPairings.git . \
+ && make engine
+
+# Sanity check at build-time: the binary exists and runs `--help` without
+# crashing. If this fails, the build aborts (better than discovering it
+# at first request).
+RUN ./bbpPairings --help > /tmp/bbp-help.txt 2>&1 || (echo "bbpPairings --help failed" && cat /tmp/bbp-help.txt && exit 1)
+
+# ────────────────────────────────────────────────────────────────
+# Stage 2 — Runtime image
+# ────────────────────────────────────────────────────────────────
+FROM node:20-slim
 
 WORKDIR /app
 
@@ -19,16 +41,18 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev
 
-# App code + vendored jar. The jar is gitignored, so the build context
-# expects the deploy environment to provide it — see README.md for the
-# two options (commit-only-this-jar branch, or fetch-at-build-time).
+# Copy the binary from the build stage. Keeping it under /app/vendor
+# so the default BBP_BINARY=./vendor/bbpPairings path works without
+# extra env-var wrangling.
+RUN mkdir -p vendor
+COPY --from=bbp-build /src/bbpPairings ./vendor/bbpPairings
+RUN chmod +x ./vendor/bbpPairings
+
+# App code.
 COPY . .
 
-# Render injects PORT at runtime, so this is just documentation.
 EXPOSE 3000
 
-# Render's healthcheck path defaults to "/" — we point it at /health
-# via render.yaml or the dashboard. Failure on health = container restart.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 

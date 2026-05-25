@@ -4,10 +4,12 @@ node_modules/
 *.log
 .DS_Store
 
-# Vendored Java engine — too large to ship in git, downloaded at deploy
-# time (see Dockerfile + README).
+# Vendored pairing engine. The Dockerfile fetches a pinned bbpPairings
+# release at build time; the local-dev binary stays out of git so each
+# platform (macOS / Linux / Windows) can have its own.
+vendor/bbpPairings
+vendor/bbpPairings.exe
 vendor/*.jar
-vendor/javafo*
 
 # Temp TRF files written during request handling
 tmp/
