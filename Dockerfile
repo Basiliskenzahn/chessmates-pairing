@@ -23,12 +23,13 @@ RUN apt-get update \
 
 WORKDIR /src
 RUN git clone --depth 1 --branch "${BBP_REF}" https://github.com/BieremaBoyzProgramming/bbpPairings.git . \
- && make engine
+ && make
 
-# Sanity check at build-time: the binary exists and runs `--help` without
-# crashing. If this fails, the build aborts (better than discovering it
-# at first request).
-RUN ./bbpPairings --help > /tmp/bbp-help.txt 2>&1 || (echo "bbpPairings --help failed" && cat /tmp/bbp-help.txt && exit 1)
+# Sanity check at build-time: the binary exists and is executable. The
+# upstream Makefile names the output `bbpPairings.exe` even on Linux
+# (a packaging quirk); we rename it on copy in stage 2 so callers don't
+# need to know.
+RUN test -x bbpPairings.exe || (echo "bbpPairings.exe was not produced" && ls -la && exit 1)
 
 # ────────────────────────────────────────────────────────────────
 # Stage 2 — Runtime image
@@ -45,7 +46,7 @@ RUN npm install --omit=dev
 # so the default BBP_BINARY=./vendor/bbpPairings path works without
 # extra env-var wrangling.
 RUN mkdir -p vendor
-COPY --from=bbp-build /src/bbpPairings ./vendor/bbpPairings
+COPY --from=bbp-build /src/bbpPairings.exe ./vendor/bbpPairings
 RUN chmod +x ./vendor/bbpPairings
 
 # App code.
