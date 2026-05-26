@@ -29,6 +29,27 @@ test('parsePairingOutput: bye encoded as 0000', () => {
   assert.deepEqual(r.pairings[1], { board: 2, white: 3, black: null, isBye: true });
 });
 
+test('parsePairingOutput: bye encoded as single "0"', () => {
+  // bbpPairings v5.0.1 emits `0` (not `0000`) for the bye opponent in
+  // odd-player Dutch pairings. The parser must treat any numeric-zero
+  // black side as a bye — otherwise the falsy-zero short-circuit in
+  // `parseInt(b) || null` turns the bye into a non-bye pairing with
+  // `black: null`, which then trips the "Could not map pairing" error
+  // on the client side.
+  const raw = ['4', '1 4', '2 5', '3 6', '7 0'].join('\n');
+  const r = parsePairingOutput(raw);
+  assert.equal(r.pairings.length, 4);
+  assert.deepEqual(r.pairings[3], { board: 4, white: 7, black: null, isBye: true });
+});
+
+test('parsePairingOutput: bye encoded as "00" or "000"', () => {
+  // Defensive — any zero-equivalent count of digits should be a bye.
+  const raw1 = ['1', '5 00'].join('\n');
+  assert.deepEqual(parsePairingOutput(raw1).pairings[0], { board: 1, white: 5, black: null, isBye: true });
+  const raw2 = ['1', '5 000'].join('\n');
+  assert.deepEqual(parsePairingOutput(raw2).pairings[0], { board: 1, white: 5, black: null, isBye: true });
+});
+
 test('parsePairingOutput: tolerates CRLF + blank lines', () => {
   const raw = '\r\n3\r\n\r\n1 6\r\n2 5\r\n3 4\r\n\r\n';
   const r = parsePairingOutput(raw);
