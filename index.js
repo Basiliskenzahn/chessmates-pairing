@@ -17,7 +17,7 @@ require('node:fs'); // eager-load to surface install-time issues clearly
 const express = require('express');
 
 const { requireBearer }                          = require('./lib/auth');
-const { pairNextRound, probeVersion, BIN_PATH, SYSTEM_FLAG } = require('./lib/bbp');
+const { pairNextRound, checkPairings, probeVersion, BIN_PATH, SYSTEM_FLAG } = require('./lib/bbp');
 const { parsePairingOutput, quickValidateTrf }   = require('./lib/trf');
 
 const app = express();
@@ -85,12 +85,46 @@ app.post('/pair', requireBearer, async (req, res) => {
   }
 });
 
-// Phase 2.5 — Free Pairings Checker. The shape mirrors /pair but the
-// implementation is a stub that points to where the real check will hook
-// in. Returning 501 makes it discoverable in the API without lying about
-// being functional.
-app.post('/check', requireBearer, (req, res) => {
-  res.status(501).json({ ok: false, error: 'not_implemented', detail: 'FPC check endpoint will land in Phase 2.5.' });
+// Phase 2.5 — Free Pairings Checker. Accepts a TRF where the latest
+// round contains the PROPOSED pairings (no results yet) and validates
+// them against the Dutch Swiss rules via `bbpPairings -c`. Required by
+// SPP regulation C.04.A.5 — this is the public-tool half of the FIDE
+// software endorsement, served via a separate unauthenticated Netlify
+// function that proxies here (the bearer is still enforced at this
+// layer; the proxy keeps the API key off the client).
+app.post('/check', requireBearer, async (req, res) => {
+  const { trf } = req.body || {};
+  const vc = quickValidateTrf(trf);
+  if (!vc.ok) {
+    return res.status(400).json({ ok: false, error: 'invalid_trf', detail: vc.reason });
+  }
+  try {
+    const result = await checkPairings({ trf });
+    res.json({
+      ok:        true,
+      valid:     result.valid,
+      exitCode:  result.exitCode,
+      // The checklist file is the authoritative breakdown — bbpPairings
+      // emits one section per round when the pairing is rejected. We
+      // pass it through verbatim so the FPC page can show whatever the
+      // engine produced.
+      checklist: result.checklist || null,
+      meta: {
+        durationMs: result.durationMs,
+        playerRows: vc.players,
+      },
+      // stderr is empty on the happy path; populated when bbpPairings
+      // detected an issue. Useful for surfacing a one-line reason
+      // without forcing the user to scan the full checklist.
+      diagnostic: (result.stderr || '').trim() || (result.stdout || '').trim() || null,
+    });
+  } catch (e) {
+    const detail = (e.stderr || e.stdout || e.message || '').slice(0, 2000);
+    const status = e.message === 'bbp_timeout'       ? 504
+                 : e.message === 'binary_not_found'  ? 503
+                 : 500;
+    res.status(status).json({ ok: false, error: e.message || 'check_failed', detail });
+  }
 });
 
 // Last-resort 404 with the same error shape as the rest of the API.
